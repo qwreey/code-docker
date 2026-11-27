@@ -282,6 +282,11 @@ const INPUT_DEBUG_HISTORY_LINES = 400
 // bytes, which is useless in an overlay whose entire job is showing what was
 // sent — a backspace rendered as `""` reads as "sent nothing", the opposite
 // of the truth. Escape anything below 0x20 plus DEL explicitly.
+// xterm's mouse reports: SGR (`ESC [ <`) and X10/UTF-8 (`ESC [ M`).
+function isMouseReport(data: string): boolean {
+  return data.startsWith('\x1b[<') || data.startsWith('\x1b[M')
+}
+
 function debugQuote(value: string): string {
   let out = ''
   for (const ch of value) {
@@ -1626,7 +1631,10 @@ export function Terminal({
 
   const sendBytes = useCallback((bytes: string) => {
     if (!bytes) return
-    const mod = armedModifierRef.current
+    // A mouse report is not a keystroke: an armed modifier would mangle it
+    // (Alt prefixes ESC) and be used up by it — with an app reporting mouse
+    // motion (Claude Code), merely moving the mouse disarmed Ctrl.
+    const mod = isMouseReport(bytes) ? null : armedModifierRef.current
     const out = mod ? applyModifier(mod, bytes) : bytes
     if (mod) {
       armedModifierRef.current = null
@@ -2203,14 +2211,31 @@ export function Terminal({
     const onPointerUp = (e: PointerEvent) => {
       if (e.pointerType === 'mouse') mouseButtonDown = false
     }
+    // Debug log only: the mouse events xterm actually receives. A click that
+    // reaches an app with mouse tracking on should read mousedown, mouseup,
+    // then one press and one release report; whether the system swallowed
+    // it, delivered it twice, or delivered it on top of the hidden input
+    // field is what this tells apart on a device.
+    const onMouseDebug = (e: MouseEvent) => {
+      const log = debugLogRef.current
+      if (!log) return
+      const field = mobileInputRef.current
+      const r = field?.getBoundingClientRect()
+      const onField = !!r && e.clientX >= r.left - 2 && e.clientX <= r.right + 2 && e.clientY >= r.top - 2 && e.clientY <= r.bottom + 2
+      const target = e.target instanceof Element ? (e.target.classList[0] ?? e.target.tagName.toLowerCase()) : '?'
+      log(`  (${e.type}${e instanceof PointerEvent ? ` ${e.pointerType}` : ''} trusted=${e.isTrusted} detail=${e.detail} button=${e.button} buttons=${e.buttons} at=${Math.round(e.clientX)},${Math.round(e.clientY)} target=${target}${onField ? ' onField' : ''} tracking=${term.modes.mouseTrackingMode} t=${Math.round(e.timeStamp)})`)
+    }
+    const MOUSE_DEBUG_EVENTS = ['mousedown', 'mouseup', 'click', 'dblclick', 'pointerup', 'pointercancel', 'contextmenu'] as const
     const gatedTouchStart = (e: TouchEvent) => {
       touchFromMouse = mouseButtonDown
+      if (touchFromMouse) debugLogRef.current?.(`  (touchstart from mouse, left to xterm t=${Math.round(e.timeStamp)})`)
       if (!touchFromMouse) onTouchStart(e)
     }
     const gatedTouchMove = (e: TouchEvent) => {
       if (!touchFromMouse) onTouchMove(e)
     }
     const gatedTouchEnd = (e: TouchEvent) => {
+      if (touchFromMouse) debugLogRef.current?.(`  (${e.type} from mouse t=${Math.round(e.timeStamp)})`)
       if (!touchFromMouse) onTouchEnd(e)
     }
     container.addEventListener('pointerdown', onPointerDown, { capture: true, passive: true })
@@ -2223,6 +2248,7 @@ export function Terminal({
     container.addEventListener('touchend', gatedTouchEnd, { passive: false })
     container.addEventListener('touchcancel', gatedTouchEnd, { passive: false })
     container.addEventListener('contextmenu', onContextMenu)
+    for (const type of MOUSE_DEBUG_EVENTS) container.addEventListener(type, onMouseDebug as EventListener, { capture: true, passive: true })
     // Drives the copy affordance below: xterm's selection is its own state,
     // invisible to window.getSelection(), so nothing else would ever know a
     // touch drag produced one.
@@ -2239,6 +2265,7 @@ export function Terminal({
       container.removeEventListener('touchend', gatedTouchEnd)
       container.removeEventListener('touchcancel', gatedTouchEnd)
       container.removeEventListener('contextmenu', onContextMenu)
+      for (const type of MOUSE_DEBUG_EVENTS) container.removeEventListener(type, onMouseDebug as EventListener, { capture: true })
       clearLongPress()
       selectionDisposable.dispose()
     }
@@ -2282,7 +2309,13 @@ export function Terminal({
 
     // Routed through sendBytes so a sticky modifier armed via the on-screen
     // control bar also applies to the very next real keypress/paste.
-    const dataDisposable = term.onData((data) => sendBytes(data))
+    const dataDisposable = term.onData((data) => {
+      // Mouse reports (SGR `ESC [ <` or X10 `ESC [ M`) never pass through the
+      // mobile-input field, so without this the debug log cannot say whether a
+      // click reached the application at all.
+      if (isMouseReport(data)) debugLogRef.current?.(`  (mouse report ${debugQuote(data)})`)
+      sendBytes(data)
+    })
 
     // Stop Ctrl+W from closing the browser window instead of reaching the
     // shell (a real terminal's "delete word backward") — preventDefault()
