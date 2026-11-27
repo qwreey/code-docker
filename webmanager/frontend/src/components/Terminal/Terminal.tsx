@@ -2184,8 +2184,8 @@ export function Terminal({
       if (touchActive || performance.now() - lastTouchEndAt < 800) e.preventDefault()
     }
     // Everything above is for a finger. A browser that also delivers a
-    // mouse's press-and-drag as touch events (iPadOS does, for pages written
-    // against touch only) would otherwise turn a mouse drag on a tablet into
+    // mouse's press-and-drag as touch events (reported on a Galaxy Tab with a
+    // mouse; which browsers do it is not pinned down) would otherwise turn a mouse drag on a tablet into
     // a scroll - dragging a split or a panel border in a full-screen app
     // then needed switching the touch mode to 'mouse' first. Pointer events
     // still say what the device really is, so a touch sequence made while a
