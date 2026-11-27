@@ -12,6 +12,30 @@
 - 1단계(같은 날 적용, roblox-studio-docker): pacman 캐시 마운트, winex11.so를 릴리스
   자산으로 미리 빌드(`release-winex11.sh`). 이 문서는 그 다음 단계다.
 
+## 현재 상황 (2026-11-27, 보류 중)
+
+급하지 않아 잠시 멈춤. 다시 볼 때 여기서부터.
+
+해결된 것(1단계, roblox-studio-docker `5937ed3`, **로컬 커밋만, push 안 됨**):
+- pacman 단계 여섯 곳에 BuildKit 캐시 마운트. 실측: 캐시 없을 때 약 1.05GB/264초, 캐시
+  있을 때 0B/213초. 예전 Dockerfile은 약 1.8GB를 받았다(시간은 미러 오류로 못 잼).
+- winex11.so를 `winex11-prebuilt` 단계가 GitHub 릴리스에서 받아 sha256으로 확인.
+  `WINEX11_SOURCE=build`로 예전처럼 소스 빌드. `release-winex11.sh`가 자산을 만든다.
+- 측정 시 주의: `--no-cache`는 캐시 마운트도 버린다. `ARG BUST`로 재실행을 강제할 것.
+
+남은 일(순서대로):
+1. 소유자가 릴리스 게시 — 이 머신의 `gh`는 로그인 안 됨. 자산은
+   `builds/roblox-studio-docker/winex11.so`(gitignore, sha256 `494142e6…4949f08`):
+   `gh release create winex11-wine-11.19-cdf42b8f1f3a-123cbe43c822 ./winex11.so --repo qwreey/roblox-studio-docker --target main`
+2. 자산 URL이 받아지고 sha256이 `ARG WINEX11_SHA256`과 같은지 확인
+   (`.../releases/download/winex11-wine-11.19-cdf42b8f1f3a-123cbe43c822/winex11.so`).
+3. 그 뒤에만 roblox-studio-docker push. **먼저 push하면 모든 배포의 다음 빌드가 실패한다.**
+4. (선택) 일반 빌드 한 번으로 확인. 운영은 `./migrate.sh`(이제 `--pull`)로 반영.
+5. Kombucha 핀이나 `winex11-grab-crossing.patch`를 바꾸면 태그가 바뀌므로
+   `release-winex11.sh`를 다시 돌려 새 릴리스를 올린다(roblox CLAUDE.md "Moving the pin").
+
+2단계(아래 전부)는 착수 전. 1단계를 운영에 반영한 뒤 빌드 시간을 다시 재고 필요하면 시작.
+
 ## 목표
 
 1. 무거운 이미지는 노트북에서 한 번 빌드해 GHCR에 올리고, 배포는 받기만 한다.
