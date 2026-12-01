@@ -586,7 +586,8 @@
   cursor: not-allowed;
 }
 
-.terminal-key-modifier.active {
+.terminal-key-btn.terminal-key-modifier.active,
+.terminal-key-btn.terminal-key-action.active {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-contrast);
@@ -604,11 +605,17 @@
   background: color-mix(in srgb, var(--accent) 15%, transparent);
 }
 
-.terminal-key-action:hover {
+.terminal-key-action:hover:not(.active):not(.failed) {
   background: color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
-/* The keyboard button stays put while the keys scroll under it. The wrapper
+.terminal-key-btn.terminal-key-action.failed {
+  border-color: var(--color-red-border);
+  background: var(--color-red-bg);
+  color: var(--color-red-fg);
+}
+
+/* The keyboard and paste buttons stay put while the keys scroll under them. The wrapper
    carries the terminal's own opaque background (the button's tint is
    translucent) and reaches back over the bar's left padding, so a key
    scrolled past it disappears behind it instead of showing through. The
@@ -620,6 +627,7 @@
   z-index: 1;
   flex: none;
   display: flex;
+  gap: 0.4rem;
   margin-left: -0.5rem;
   padding: 0 0.1rem 0 0.5rem;
   background: var(--term-bg, #000);

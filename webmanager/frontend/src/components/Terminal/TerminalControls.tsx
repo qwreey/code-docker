@@ -1,5 +1,5 @@
 import type { MouseEvent } from 'react'
-import { Keyboard, ZoomIn, ZoomOut } from 'lucide-react'
+import { ClipboardPaste, Keyboard, ZoomIn, ZoomOut } from 'lucide-react'
 import type { KeyBinding } from '../../api/types'
 import { isModifierBinding, type ModifierId } from './keybindings'
 
@@ -38,10 +38,11 @@ function preventFocusSteal(event: MouseEvent) {
  * an earlier version did, since that fought any attempt to deliberately
  * dismiss the on-screen keyboard.
  *
- * `onOpenKeyboard` (touch devices only) adds the on-screen keyboard's open
- * button, pinned to the bar's left edge so it stays reachable however far
- * the row is scrolled. While the bar shows, it is the only way the keyboard
- * opens — see Terminal.tsx's openKeyboard.
+ * `onToggleKeyboard` (touch devices only) adds the on-screen keyboard
+ * toggle, pinned to the bar's left edge so it stays reachable however far
+ * the row is scrolled; see Terminal.tsx's toggleKeyboard for what on and off
+ * mean. `onPaste` adds a paste button beside it (only where the Clipboard
+ * API can read, see Terminal.tsx's pasteAvailable).
  */
 export function TerminalControls({
   keybindings,
@@ -49,29 +50,52 @@ export function TerminalControls({
   onArmModifier,
   onSendBytes,
   onZoom,
-  onOpenKeyboard,
+  keyboardOn,
+  onToggleKeyboard,
+  onPaste,
+  pasteFailed,
 }: {
   keybindings: KeyBinding[]
   armedModifier: ModifierId | null
   onArmModifier: (id: ModifierId) => void
   onSendBytes: (bytes: string) => void
   onZoom: (direction: 'in' | 'out') => void
-  onOpenKeyboard?: () => void
+  keyboardOn?: boolean
+  onToggleKeyboard?: () => void
+  onPaste?: () => void
+  pasteFailed?: boolean
 }) {
+  const keyboardLabel = keyboardOn ? '키보드 끄기 (지금 켜짐: 터미널을 누르면 열림)' : '키보드 켜기 (지금 꺼짐: 열리지 않음)'
+  const pasteLabel = pasteFailed ? '붙여넣기 실패: 클립보드 권한을 확인하세요' : '클립보드에서 붙여넣기'
   return (
     <div className="terminal-controls" role="toolbar" aria-label="터미널 특수키">
-      {onOpenKeyboard && (
+      {(onToggleKeyboard || onPaste) && (
         <div className="terminal-controls-pinned">
-          <button
-            type="button"
-            className="terminal-key-btn terminal-key-action"
-            aria-label="키보드 열기"
-            title="키보드 열기"
-            onMouseDown={preventFocusSteal}
-            onClick={onOpenKeyboard}
-          >
-            <Keyboard size={16} />
-          </button>
+          {onToggleKeyboard && (
+            <button
+              type="button"
+              className={`terminal-key-btn terminal-key-action${keyboardOn ? ' active' : ''}`}
+              aria-pressed={!!keyboardOn}
+              aria-label={keyboardLabel}
+              title={keyboardLabel}
+              onMouseDown={preventFocusSteal}
+              onClick={onToggleKeyboard}
+            >
+              <Keyboard size={16} />
+            </button>
+          )}
+          {onPaste && (
+            <button
+              type="button"
+              className={`terminal-key-btn terminal-key-action${pasteFailed ? ' failed' : ''}`}
+              aria-label={pasteLabel}
+              title={pasteLabel}
+              onMouseDown={preventFocusSteal}
+              onClick={onPaste}
+            >
+              <ClipboardPaste size={16} />
+            </button>
+          )}
         </div>
       )}
       {keybindings.map((binding) => {

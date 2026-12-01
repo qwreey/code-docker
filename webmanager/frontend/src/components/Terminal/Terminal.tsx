@@ -678,6 +678,49 @@ function saveControlBarEnabled(enabled: boolean) {
   }
 }
 
+// The control bar's keyboard toggle (touch devices). On: the keyboard opens
+// on a tap and closes however the system closes it. Off: it never opens, and
+// is closed when switched off. Remembered per device so a tablet with a
+// keyboard cover stays on; off by default, since the bar exists for typing
+// on a touch keyboard that should not pop up while reading.
+const KEYBOARD_ON_KEY = 'webmanager.terminal.keyboardOn'
+
+function loadKeyboardOn(): boolean {
+  try {
+    return localStorage.getItem(KEYBOARD_ON_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function saveKeyboardOn(on: boolean) {
+  try {
+    if (on) localStorage.setItem(KEYBOARD_ON_KEY, '1')
+    else localStorage.removeItem(KEYBOARD_ON_KEY)
+  } catch {
+    // localStorage unavailable (e.g. private browsing) - the toggle just won't persist
+  }
+}
+
+// Who decides whether a tap on the terminal opens the keyboard. Without the
+// control bar there is no toggle to consult, so taps open it as they always
+// did ('free').
+type KeyboardPolicy = 'free' | 'on' | 'off'
+
+function keyboardPolicy(controlBarShown: boolean, keyboardOn: boolean): KeyboardPolicy {
+  if (!controlBarShown) return 'free'
+  return keyboardOn ? 'on' : 'off'
+}
+
+// The control bar's paste button needs a Clipboard API that can read, which
+// browsers only expose in a secure context (https). Where it exists the
+// button replaces the system's own paste callout - see the contextmenu
+// handling in the touch effect - and where it doesn't, that callout is the
+// only way to paste on a touch device, so it is left alone.
+function clipboardReadAvailable(): boolean {
+  return window.isSecureContext && typeof navigator.clipboard?.readText === 'function'
+}
+
 // Capped exponential backoff for scheduled auto-reconnect attempts: 1s, 2s,
 // 4s, 8s, 16s, then held at the 30s cap. 1s is fast enough that the common
 // mobile case (a brief app-background blip) recovers almost instantly; the
@@ -863,12 +906,15 @@ export function Terminal({
   const autoReconnectEnabledRef = useRef(autoReconnectEnabled)
   autoReconnectEnabledRef.current = autoReconnectEnabled
   // Mostly a plain conditional render (<TerminalControls> below and
-  // TerminalTabs' zoom group). The ref is for the mobile-input effect: the
-  // bar carries the keyboard button, so only while it shows may a tap on the
-  // terminal stop opening the keyboard (see openKeyboard).
+  // TerminalTabs' zoom group). The ref is for keyboardPolicy: the bar carries
+  // the keyboard toggle, so only while it shows does the toggle decide.
   const [controlBarEnabled, setControlBarEnabledState] = useState<boolean>(loadControlBarEnabled)
   const controlBarEnabledRef = useRef(controlBarEnabled)
   controlBarEnabledRef.current = controlBarEnabled
+  const [keyboardOn, setKeyboardOnState] = useState<boolean>(loadKeyboardOn)
+  const keyboardOnRef = useRef(keyboardOn)
+  keyboardOnRef.current = keyboardOn
+  const [pasteFailed, setPasteFailed] = useState(false)
   const [sessions, setSessions] = useState<TerminalSessionInfo[]>([])
   // HOME_TAB_ID is a virtual tab (never a real termsession.Session), and is
   // also the initial state now: opening the Terminal tab must not silently
@@ -1511,13 +1557,13 @@ export function Terminal({
     target.focus()
   }, [])
 
-  // On a touch device with the control bar showing, its keyboard button is
-  // the only thing that opens the on-screen keyboard: a tap on the terminal
-  // never moves focus (see the mobile-input effect), because a tap that
-  // opened it also fired on the flicks of someone just reading scrollback.
-  // Closing is left to the system (Back, or the keyboard's own hide key):
-  // no browser says whether the keyboard is up, and guessing it from the
-  // viewport height misreads split-screen and rotation.
+  // On a touch device with the control bar showing, the bar's keyboard
+  // toggle decides (keyboardPolicy). No browser says whether the keyboard is
+  // up, and guessing it from the viewport height misreads split-screen and
+  // rotation, so switching is made to act the same whatever state the
+  // keyboard is in: on always opens (openKeyboard), off always closes (a
+  // blur), and while off any focus the field gets is dropped again (the
+  // mobile-input effect).
   //
   // Already focused is either "open" or the Back-dismissed state, where the
   // field keeps focus with the keyboard gone and a plain focus() on it does
@@ -1532,6 +1578,40 @@ export function Terminal({
     if (!target) return
     if (document.activeElement === target) target.blur()
     HTMLElement.prototype.focus.call(target, { preventScroll: true })
+  }, [])
+
+  const toggleKeyboard = useCallback(() => {
+    const next = !keyboardOnRef.current
+    // Set before focusing: the mobile-input effect's off-guard reads it and
+    // would drop the focus openKeyboard is about to give.
+    keyboardOnRef.current = next
+    saveKeyboardOn(next)
+    setKeyboardOnState(next)
+    debugLogRef.current?.(`  (keyboard toggle ${next ? 'on' : 'off'})`)
+    if (next) {
+      openKeyboard()
+      return
+    }
+    const target = mobileInputRef.current ?? termRef.current?.textarea ?? null
+    if (target && document.activeElement === target) target.blur()
+  }, [openKeyboard])
+
+  // xterm's paste() rather than sending the text raw: it applies bracketed
+  // paste mode when the application asked for it, as a keyboard paste would.
+  const pasteFailedTimerRef = useRef(0)
+  const pasteClipboard = useCallback(async () => {
+    const term = termRef.current
+    if (!term) return
+    try {
+      const text = await navigator.clipboard.readText()
+      if (text) term.paste(text)
+      setPasteFailed(false)
+    } catch (err) {
+      debugLogRef.current?.(`  (paste failed: ${err instanceof Error ? err.name : String(err)})`)
+      setPasteFailed(true)
+      window.clearTimeout(pasteFailedTimerRef.current)
+      pasteFailedTimerRef.current = window.setTimeout(() => setPasteFailed(false), 2500)
+    }
   }, [])
 
   const zoom = useCallback(
@@ -2192,6 +2272,27 @@ export function Terminal({
     // mouse button is down (whichever of pointerdown and touchstart comes
     // first) is left to xterm's own mouse handling, which already does
     // drag, selection and wheel for a mouse.
+    // xterm answers a right-click - and Android's long-press, which fires
+    // contextmenu too - by moving its hidden textarea under the pointer, 20px
+    // square on top of everything, and selecting its text, so the system's
+    // paste menu has somewhere to paste. It stays there until the cursor next
+    // moves, which in an app waiting for a click is indefinitely, and on
+    // Android a click on it is a click into a text field: the "Paste / Select
+    // all" chip. Where the control bar's paste button works, that menu adds
+    // nothing, so the event is kept from xterm (capture phase, before its own
+    // listener) and from the system. Without the button it is the only way
+    // to paste on a touch device and is left alone. Not the mouse report: a
+    // right button press reaches the app through mousedown, untouched.
+    // auxclick is xterm's middle-click paste, which parks the textarea the
+    // same way.
+    const coarsePointer = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+    const onSystemPasteMenu = (e: MouseEvent) => {
+      if (e.type === 'auxclick' && e.button !== 1) return
+      if (!coarsePointer || !controlBarEnabledRef.current || !clipboardReadAvailable()) return
+      e.preventDefault()
+      e.stopPropagation()
+      debugLogRef.current?.(`  (${e.type} kept from xterm: control bar pastes)`)
+    }
     let mouseButtonDown = false
     let touchFromMouse = false
     const onPointerDown = (e: PointerEvent) => {
@@ -2248,6 +2349,8 @@ export function Terminal({
     container.addEventListener('touchend', gatedTouchEnd, { passive: false })
     container.addEventListener('touchcancel', gatedTouchEnd, { passive: false })
     container.addEventListener('contextmenu', onContextMenu)
+    container.addEventListener('contextmenu', onSystemPasteMenu, { capture: true })
+    container.addEventListener('auxclick', onSystemPasteMenu, { capture: true })
     for (const type of MOUSE_DEBUG_EVENTS) container.addEventListener(type, onMouseDebug as EventListener, { capture: true, passive: true })
     // Drives the copy affordance below: xterm's selection is its own state,
     // invisible to window.getSelection(), so nothing else would ever know a
@@ -2265,6 +2368,8 @@ export function Terminal({
       container.removeEventListener('touchend', gatedTouchEnd)
       container.removeEventListener('touchcancel', gatedTouchEnd)
       container.removeEventListener('contextmenu', onContextMenu)
+      container.removeEventListener('contextmenu', onSystemPasteMenu, { capture: true })
+      container.removeEventListener('auxclick', onSystemPasteMenu, { capture: true })
       for (const type of MOUSE_DEBUG_EVENTS) container.removeEventListener(type, onMouseDebug as EventListener, { capture: true })
       clearLongPress()
       selectionDisposable.dispose()
@@ -2522,27 +2627,60 @@ export function Terminal({
     const isTouchDevice = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
     const useField = isTouchDevice && inputMode !== 'native'
 
-    // A tap on the terminal never opens the on-screen keyboard while the
-    // control bar (and so its keyboard button, see openKeyboard) is
-    // showing. Every tap path ends in xterm calling `this.textarea.focus()` —
-    // its mousedown handler, and on Android its Linux selection hook — so an
-    // own property shadows all of them at once, the same trick dispatchMouse
-    // uses for a single drag. Shadowing rather than redirecting means a tap
-    // changes nothing: an open keyboard stays open, a closed one stays closed.
-    // Applies in every mode, 'native' included, since the complaint
-    // (scrolling to read pops the keyboard up) has nothing to do with which
-    // element takes the text.
+    // What a tap on the terminal does to the keyboard follows the control
+    // bar's toggle (keyboardPolicy). Every tap path ends in xterm calling
+    // `this.textarea.focus()` — its mousedown handler, and on Android its
+    // Linux selection hook — so an own property shadows all of them at once,
+    // the same trick dispatchMouse uses for a single drag. Applies in every
+    // mode, 'native' included, since the complaint (scrolling to read pops
+    // the keyboard up) has nothing to do with which element takes the text.
+    //
+    // 'on' opens the keyboard on a tap even when Back closed it and left the
+    // field focused, which a plain focus() can't (see openKeyboard). An
+    // already-open keyboard is left alone rather than re-opened, since the
+    // blur that takes resets the field mid-word; "open" is judged from the
+    // viewport, and a wrong guess only costs that reset or one tap of the
+    // toggle.
+    const policy = () => keyboardPolicy(controlBarEnabledRef.current, keyboardOnRef.current)
     let restoreTextareaFocus = () => {}
     if (isTouchDevice) {
       textarea.focus = (options?: FocusOptions) => {
-        if (!controlBarEnabledRef.current) {
+        const current = policy()
+        if (current === 'free') {
           HTMLTextAreaElement.prototype.focus.call(textarea, options)
           return
         }
-        debug?.log('  (xterm focus ignored: keyboard opens from the control bar)')
+        if (current === 'off') {
+          debug?.log('  (xterm focus ignored: keyboard off)')
+          return
+        }
+        if (performance.now() < suppressFocusUntilRef.current) {
+          debug?.log('  (xterm focus ignored: touch drag/momentum)')
+          return
+        }
+        const target = mobileInputRef.current ?? textarea
+        if (document.activeElement === target && keyboardInsetRef.current >= KEYBOARD_OPEN_MIN_INSET) return
+        debug?.log('  (tap opens keyboard: keyboard on)')
+        openKeyboard()
       }
       restoreTextareaFocus = () => {
         Reflect.deleteProperty(textarea, 'focus')
+      }
+    }
+    // While off, whatever still manages to focus the input element - a
+    // refocus after a word boundary, a page resume, the browser itself - is
+    // undone at once, which is what keeps the keyboard closed.
+    const dropFocusWhileOff = (e: Event) => {
+      if (policy() !== 'off') return
+      ;(e.target as HTMLElement).blur()
+      debug?.log('  (focus dropped: keyboard off)')
+    }
+    if (isTouchDevice && !useField) {
+      textarea.addEventListener('focus', dropFocusWhileOff)
+      const restoreShadow = restoreTextareaFocus
+      restoreTextareaFocus = () => {
+        textarea.removeEventListener('focus', dropFocusWhileOff)
+        restoreShadow()
       }
     }
 
@@ -2636,6 +2774,7 @@ export function Terminal({
     // containing block) instead of being off by the container's padding.
     ;(textarea.parentElement ?? container).appendChild(field)
     mobileInputRef.current = field
+    field.addEventListener('focus', dropFocusWhileOff)
 
     // Track xterm's own helper textarea, which it keeps parked on the cursor
     // cell — that puts this field there too, so a keyboard that draws a
@@ -3216,12 +3355,12 @@ export function Terminal({
         debug?.log('  (focus redirect suppressed: touch drag/momentum)')
         return
       }
-      // xterm's own focus calls are already shadowed while the control bar
-      // shows (see the top of this effect); this catches focus that reached
-      // the textarea some other way, and still never opens the keyboard.
-      if (controlBarEnabledRef.current) {
+      // xterm's own focus calls are already shadowed (see the top of this
+      // effect); this catches focus that reached the textarea some other
+      // way, and with the keyboard off still never opens it.
+      if (policy() === 'off') {
         textarea.blur()
-        debug?.log('  (focus redirect refused: keyboard opens from the control bar)')
+        debug?.log('  (focus redirect refused: keyboard off)')
         return
       }
       debug?.log('  (focus redirected to input field)')
@@ -3236,6 +3375,7 @@ export function Terminal({
       cursorShapeDisposable.dispose()
       field.removeEventListener('focus', mirrorCursor)
       field.removeEventListener('blur', mirrorCursor)
+      field.removeEventListener('focus', dropFocusWhileOff)
       term.options.cursorInactiveStyle = inactiveCursorDefault
       for (const fn of cleanups) fn()
       cleanups = []
@@ -3244,7 +3384,7 @@ export function Terminal({
       debugLogRef.current = null
       debug?.dispose()
     }
-  }, [inputMode, inputDebugEnabled, sendBytes])
+  }, [inputMode, inputDebugEnabled, sendBytes, openKeyboard])
 
   // WebSocket connection: reopened against the active session's name
   // whenever it changes (switching tabs), independent of the xterm
@@ -4022,7 +4162,10 @@ export function Terminal({
             onArmModifier={armModifier}
             onSendBytes={sendBytes}
             onZoom={zoom}
-            onOpenKeyboard={isCoarsePointer ? openKeyboard : undefined}
+            keyboardOn={keyboardOn}
+            onToggleKeyboard={isCoarsePointer ? toggleKeyboard : undefined}
+            onPaste={isCoarsePointer && clipboardReadAvailable() ? pasteClipboard : undefined}
+            pasteFailed={pasteFailed}
           />
         )}
       </div>

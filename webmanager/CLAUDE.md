@@ -123,14 +123,18 @@ old anchor" branch instead. `touchend` cancels compatibility mouse events
 after a drag, since their late mousedown would otherwise wipe the selection.
 xterm focuses its textarea on mousedown and — because Android's
 `navigator.platform` contains "Linux" — on every selection refresh
-(`onLinuxMouseSelection`). While the control bar shows, a tap never moves
-focus at all — `textarea.focus` is shadowed with a no-op on touch devices, in
-every input mode — and the bar's left-pinned keyboard button
-(`openKeyboard`) is the only way the keyboard opens. Closing is left to Back or
-the keyboard's own hide key, since no browser reports whether the keyboard is
-up. With the bar
-hidden, taps open it as before, with the redirect suppressed during and just
-after drags and momentum. Momentum
+(`onLinuxMouseSelection`). `textarea.focus` is shadowed on touch devices, in
+every input mode, and what a tap does follows `keyboardPolicy`: while the
+control bar shows, its left-pinned keyboard toggle decides — on opens the
+keyboard on a tap (blur-then-focus, so it also comes back after Back left the
+field focused), off never opens it and blurs whatever gets focus. Switching is
+what makes it deterministic, since no browser reports whether the keyboard is
+up: on always opens, off always closes. With the bar hidden, taps open it as
+before, with the redirect suppressed during and just after drags and momentum.
+Beside the toggle, a paste button exists only where `navigator.clipboard.readText`
+does (secure context); there, xterm's right-click/long-press handling — which
+parks its textarea 20px square on top of the pointer until the cursor next
+moves, an invisible text field on Android — is stopped in the capture phase. Momentum
 scrolling applies to the viewport and to apps with mouse tracking on (wheel
 reports), never to an alternate-screen app without tracking (wheel becomes
 arrow keys). Once a row-count change settles, full-screen apps get a one-row
