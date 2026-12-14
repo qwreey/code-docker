@@ -134,7 +134,14 @@ before, with the redirect suppressed during and just after drags and momentum.
 Beside the toggle, a paste button exists only where `navigator.clipboard.readText`
 does (secure context); there, xterm's right-click/long-press handling — which
 parks its textarea 20px square on top of the pointer until the cursor next
-moves, an invisible text field on Android — is stopped in the capture phase. Momentum
+moves, an invisible text field on Android — is stopped in the capture phase.
+Focus reports (DEC 1004, which Claude Code enables) follow the page's focus,
+not xterm's textarea: the redirect bounces focus textarea → field on every
+click, and xterm's own reports turned each click into `ESC[I ESC[O` + press,
+so the application got every click right after being told the terminal had
+lost focus — with that the only byte difference, Claude Code clicks failed
+whenever the control bar was hidden. Focus-in goes out ahead of the press
+that brings the user back. Momentum
 scrolling applies to the viewport and to apps with mouse tracking on (wheel
 reports), never to an alternate-screen app without tracking (wheel becomes
 arrow keys). Once a row-count change settles, full-screen apps get a one-row

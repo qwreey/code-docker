@@ -833,6 +833,11 @@ export function Terminal({
   // predictive-text buffering (the exact bug the workaround exists to
   // avoid) the moment any toolbar button is pressed if left unchecked.
   const mobileInputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null)
+  // Set by the mobile-input effect while the workaround field exists: sees
+  // everything xterm sends and returns true for what it has taken over -
+  // xterm's own focus reports (ESC [ I / ESC [ O) - so term.onData doesn't
+  // forward those (see that effect).
+  const focusReportRef = useRef<((data: string) => boolean) | null>(null)
   // The input debug overlay's log function while that overlay exists, so code
   // outside the mobile-input effect (resize, momentum) writes into the same
   // copyable log rather than needing an overlay of its own.
@@ -2419,6 +2424,7 @@ export function Terminal({
       // mobile-input field, so without this the debug log cannot say whether a
       // click reached the application at all.
       if (isMouseReport(data)) debugLogRef.current?.(`  (mouse report ${debugQuote(data)})`)
+      if (focusReportRef.current?.(data)) return
       sendBytes(data)
     })
 
@@ -2815,6 +2821,58 @@ export function Terminal({
     })
     field.addEventListener('focus', mirrorCursor)
     field.addEventListener('blur', mirrorCursor)
+
+    // Focus reporting (DEC mode 1004, which Claude Code turns on). xterm
+    // reports focus in/out whenever its own textarea gains or loses it, but
+    // here focus moving between that textarea and this field is bookkeeping:
+    // a click focuses the textarea and the redirect hands focus straight back,
+    // so every click went out as ESC[I ESC[O ahead of the button press, and
+    // the application took each click while believing the terminal had just
+    // lost focus. So xterm's own reports are dropped and the page's focus is
+    // reported instead: out when the user leaves for another tab, app or (in
+    // code-server) another part of the editor, in on coming back. Not which
+    // element holds focus - with the keyboard toggle off nothing in the page
+    // does, and the terminal is still the thing being clicked. Checked after
+    // the event that moved focus has settled.
+    const holdsFocus = () => document.hasFocus()
+    // An application that turns the mode on assumes it is focused until told
+    // otherwise, and xterm sends nothing at that point either.
+    let reportedFocus = true
+    let focusCheck = 0
+    const checkFocusReport = () => {
+      if (focusCheck) return
+      focusCheck = window.setTimeout(() => {
+        focusCheck = 0
+        const focused = holdsFocus()
+        if (focused === reportedFocus) return
+        reportedFocus = focused
+        if (!term.modes.sendFocusMode) return
+        debug?.log(`  (focus report ${focused ? 'in' : 'out'} sent)`)
+        sendBytes(focused ? '\x1b[I' : '\x1b[O')
+      }, 0)
+    }
+    // A click is the user coming back to the terminal, but the page only gets
+    // focus as the click's default action, after xterm has already sent the
+    // press - so focus-in would trail the press the application acts on.
+    // Sent ahead of a button press instead (not a motion or wheel report).
+    const SGR_PRESS = /^\x1b\[<(\d+);\d+;\d+M$/
+    focusReportRef.current = (data) => {
+      if (data === '\x1b[I' || data === '\x1b[O') {
+        checkFocusReport()
+        return true
+      }
+      const press = SGR_PRESS.exec(data)
+      if (press && (Number(press[1]) & (32 | 64)) === 0 && !reportedFocus) {
+        reportedFocus = true
+        if (term.modes.sendFocusMode) {
+          debug?.log('  (focus report in sent: click)')
+          sendBytes('\x1b[I')
+        }
+      }
+      return false
+    }
+    window.addEventListener('focus', checkFocusReport)
+    window.addEventListener('blur', checkFocusReport)
 
     // One sentinel character is always kept in the field: deleting from an
     // already-empty field fires no input event at all (nothing for the
@@ -3375,6 +3433,10 @@ export function Terminal({
       cursorShapeDisposable.dispose()
       field.removeEventListener('focus', mirrorCursor)
       field.removeEventListener('blur', mirrorCursor)
+      window.removeEventListener('focus', checkFocusReport)
+      window.removeEventListener('blur', checkFocusReport)
+      window.clearTimeout(focusCheck)
+      focusReportRef.current = null
       field.removeEventListener('focus', dropFocusWhileOff)
       term.options.cursorInactiveStyle = inactiveCursorDefault
       for (const fn of cleanups) fn()
